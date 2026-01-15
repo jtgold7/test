@@ -1,0 +1,26 @@
+# Cross-Exchange Arbitrage Bot Dependencies
+# ==========================================
+
+# Async HTTP client
+httpx>=0.25.0
+
+# Terminal UI
+rich>=13.0.0
+
+# Fuzzy string matching
+thefuzz>=0.20.0
+python-Levenshtein>=0.23.0  # Speed up thefuzz
+
+# Retry/resilience
+tenacity>=8.2.0
+
+# Type hints (for Python < 3.10)
+typing-extensions>=4.8.0
+
+# Development/Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-cov>=4.1.0
+
+# Optional: Kalshi SDK (if using official SDK)
+# kalshi-python>=1.0.0
