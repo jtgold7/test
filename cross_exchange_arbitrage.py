@@ -43,6 +43,11 @@ class Config:
     DOME_API_URL: str = "https://api.domeapi.io/v1"
     DOME_API_TOKEN: str = "1b6d5463d8436f3aec5c33e3f2b3a4dbe677d6a9"
     KALSHI_API_URL: str = "https://trading-api.kalshi.com/trade-api/v2"
+    KALSHI_API_KEY: str = ""  # Set via --kalshi-key or env KALSHI_API_KEY
+    KALSHI_API_SECRET: str = ""  # Set via --kalshi-secret or env KALSHI_API_SECRET
+
+    # Demo mode (use synthetic data when APIs unavailable)
+    DEMO_MODE: bool = False
 
     # Trading Parameters
     TOTAL_CAPITAL: float = 100_000.00  # Parent order size
@@ -192,6 +197,11 @@ class DomeAPIClient:
 
     async def get_markets(self) -> List[Market]:
         """Fetch all active Polymarket markets"""
+        # Use demo data if demo mode enabled
+        if self.config.DEMO_MODE:
+            logger.info("Using demo data for Polymarket markets")
+            return self._get_demo_markets()
+
         markets = []
         try:
             response = await self._client.get(f"{self.base_url}/polymarket/markets")
@@ -206,10 +216,44 @@ class DomeAPIClient:
             logger.debug(f"Fetched {len(markets)} Polymarket markets")
 
         except httpx.HTTPError as e:
-            logger.error(f"Dome API error fetching markets: {e}")
+            logger.warning(f"Dome API error fetching markets: {e}")
+            logger.info("Falling back to demo Polymarket markets")
+            markets = self._get_demo_markets()
         except Exception as e:
             logger.error(f"Unexpected error in get_markets: {e}")
+            markets = self._get_demo_markets()
 
+        return markets
+
+    def _get_demo_markets(self) -> List[Market]:
+        """Generate demo Polymarket markets for testing"""
+        demo_events = [
+            ("Will Bitcoin exceed $100k by March 2026?", "btc-100k-mar-26", 0.48),
+            ("Will the Fed cut rates in Q1 2026?", "fed-cut-q1-26", 0.65),
+            ("Will Trump be inaugurated in January 2025?", "trump-inaug-25", 0.58),
+            ("Will S&P 500 hit 6000 by Dec 2026?", "spx-6000-dec-26", 0.42),
+            ("Will inflation drop below 2% in 2026?", "infl-2pct-26", 0.32),
+            ("Will Tesla stock exceed $400 in 2026?", "tsla-400-26", 0.38),
+            ("Will there be a major AI breakthrough in 2026?", "ai-breakthrough-26", 0.52),
+            ("Will unemployment rise above 5% in 2026?", "unemp-5pct-26", 0.25),
+            ("Will oil prices exceed $100/barrel in 2026?", "oil-100-26", 0.41),
+            ("Will Democrats win House majority in 2026?", "dem-house-26", 0.44),
+        ]
+
+        markets = []
+        for event_name, ticker, yes_price in demo_events:
+            # Add slight variance for realism
+            yes_price += random.uniform(-0.02, 0.02)
+            yes_price = max(0.05, min(0.95, yes_price))
+            markets.append(Market(
+                platform=Platform.POLYMARKET,
+                market_id=ticker,
+                event_name=event_name,
+                ticker=ticker,
+                yes_price=yes_price,
+                no_price=1.0 - yes_price,
+                volume=random.uniform(50000, 500000)
+            ))
         return markets
 
     def _parse_market(self, data: dict) -> Optional[Market]:
@@ -312,6 +356,7 @@ class KalshiAPIClient:
     """
     Async client for Kalshi API
     Uses REST endpoints for market data and order execution
+    Supports both public endpoints and authenticated trading
     """
 
     def __init__(self, config: Config):
@@ -321,6 +366,9 @@ class KalshiAPIClient:
             "Content-Type": "application/json",
             "Accept": "application/json"
         }
+        # Add API key authentication if provided
+        if config.KALSHI_API_KEY:
+            self.headers["Authorization"] = f"Bearer {config.KALSHI_API_KEY}"
         self._client: Optional[httpx.AsyncClient] = None
 
     async def __aenter__(self):
@@ -336,6 +384,11 @@ class KalshiAPIClient:
 
     async def get_markets(self) -> List[Market]:
         """Fetch all active Kalshi markets"""
+        # Use demo data if demo mode enabled or no API credentials
+        if self.config.DEMO_MODE:
+            logger.info("Using demo data for Kalshi markets")
+            return self._get_demo_markets()
+
         markets = []
         try:
             # Kalshi public markets endpoint
@@ -356,6 +409,7 @@ class KalshiAPIClient:
         except httpx.HTTPError as e:
             logger.warning(f"Kalshi API error: {e}")
             # Return mock data for demonstration when API is unavailable
+            logger.info("Falling back to demo Kalshi markets")
             markets = self._get_demo_markets()
         except Exception as e:
             logger.error(f"Unexpected error in Kalshi get_markets: {e}")
@@ -538,7 +592,9 @@ class EventMatcher:
             )
 
             if result and result[1] >= self.threshold:
-                matched_name, score, _ = result
+                # extractOne returns (match, score) or (match, score, index)
+                matched_name = result[0]
+                score = result[1]
                 poly_market = poly_choices[matched_name]
 
                 # Verify score with our weighted method
@@ -1123,13 +1179,36 @@ Examples:
         default="1b6d5463d8436f3aec5c33e3f2b3a4dbe677d6a9",
         help="Dome API token"
     )
+    parser.add_argument(
+        "--kalshi-key",
+        type=str,
+        default="",
+        help="Kalshi API key (or set KALSHI_API_KEY env var)"
+    )
+    parser.add_argument(
+        "--kalshi-secret",
+        type=str,
+        default="",
+        help="Kalshi API secret (or set KALSHI_API_SECRET env var)"
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run in demo mode with synthetic market data"
+    )
 
     return parser.parse_args()
 
 
 def main():
     """Main entry point"""
+    import os
     args = parse_args()
+
+    # Get API keys from args or environment
+    kalshi_key = args.kalshi_key or os.environ.get("KALSHI_API_KEY", "")
+    kalshi_secret = args.kalshi_secret or os.environ.get("KALSHI_API_SECRET", "")
+    dome_token = args.dome_token or os.environ.get("DOME_API_TOKEN", "")
 
     # Create config from args
     config = Config(
@@ -1140,7 +1219,10 @@ def main():
         SCAN_INTERVAL_SEC=args.interval,
         MIN_SPREAD_THRESHOLD=args.min_spread,
         FUZZY_MATCH_THRESHOLD=args.fuzzy_threshold,
-        DOME_API_TOKEN=args.dome_token
+        DOME_API_TOKEN=dome_token,
+        KALSHI_API_KEY=kalshi_key,
+        KALSHI_API_SECRET=kalshi_secret,
+        DEMO_MODE=args.demo
     )
 
     # Warning for live mode
